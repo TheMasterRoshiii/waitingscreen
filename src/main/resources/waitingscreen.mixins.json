@@ -1,0 +1,31 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.me.master.waitingscreen.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "waitingscreen.refmap.json",
+  "mixins": [
+    "PlayerMixin",
+    "ServerPlayerMixin",
+    "FoodDataMixin",
+    "LivingEntityMixin",
+    "ServerPlayerGameModeMixin",
+    "UseItemMixin",
+    "InteractEntityMixin",
+    "SetCarriedItemMixin",
+    "PlayerActionMixin",
+    "PacketValidationMixin",
+    "ExceptionHandlerMixin",
+    "StoredUserEntryAccessor"
+  ],
+  "client": [
+    "client.KeyboardMixin",
+    "client.MinecraftMixin",
+    "client.MouseMixin",
+    "client.DisableTelemetryMixin",
+    "client.ScreenBackgroundMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

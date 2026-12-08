@@ -1,0 +1,9 @@
+{
+  "waitingscreen.press_esc": "Presiona ESC para configuraciones",
+  "waitingscreen.loading": "Cargando: %s",
+  "waitingscreen.waiting": "Esperando jugadores...",
+  "waitingscreen.missing": "Faltan: %s",
+  "waitingscreen.missing_more": "Faltan: %s +%d",
+  "waitingscreen.chat_blocked": "El chat está desactivado durante la espera",
+  "waitingscreen.commands_blocked": "Los comandos están desactivados durante la espera"
+}

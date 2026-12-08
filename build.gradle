@@ -1,0 +1,144 @@
+buildscript {
+    repositories {
+        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'org.spongepowered:mixingradle:0.7-SNAPSHOT'
+    }
+}
+
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
+}
+
+apply plugin: 'org.spongepowered.mixin'
+
+group = 'com.me.master'
+version = '1.0.0-Forge-1.20.1'
+
+base {
+    archivesName = 'waitingscreen'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(17)
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+
+    copyIdeResources = true
+
+    runs {
+        configureEach {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+
+            mods {
+                waitingscreen {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {
+            property 'forge.enabledGameTestNamespaces', 'waitingscreen'
+        }
+
+        server {
+            property 'forge.enabledGameTestNamespaces', 'waitingscreen'
+            args '--nogui'
+        }
+
+        data {
+            workingDirectory project.file('run-data')
+            args '--mod', 'waitingscreen', '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, "waitingscreen.refmap.json"
+    config "waitingscreen.mixins.json"
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:1.20.1-47.4.10"
+
+    annotationProcessor 'org.projectlombok:lombok:1.18.30'
+    compileOnly 'org.projectlombok:lombok:1.18.30'
+
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version: '1.20.1',
+            minecraft_version_range: '[1.20.1,1.21)',
+            forge_version: '47.4.10',
+            forge_version_range: '[47,)',
+            loader_version_range: '[47,)',
+            mod_id: 'waitingscreen',
+            mod_name: 'WaitingScreen',
+            mod_license: 'All Rights Reserved',
+            mod_version: '1.0.0-Forge-1.20.1',
+            mod_authors: 'Master',
+            mod_description: '',
+            waitingscreen_image_chunk_bytes: project.waitingscreen_image_chunk_bytes,
+            waitingscreen_max_image_bytes: project.waitingscreen_max_image_bytes,
+            waitingscreen_max_missing_names: project.waitingscreen_max_missing_names
+    ]
+
+    inputs.properties replaceProperties
+
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta', 'waitingscreen.properties']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                "Specification-Title": "waitingscreen",
+                "Specification-Vendor": "Master",
+                "Specification-Version": "1",
+                "Implementation-Title": project.name,
+                "Implementation-Version": project.jar.archiveVersion,
+                "Implementation-Vendor": "Master",
+                "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                "MixinConfigs": "waitingscreen.mixins.json"
+        ])
+    }
+
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    finalizedBy 'reobfJar'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+afterEvaluate {
+    tasks.withType(JavaExec).configureEach {
+        jvmArgs += [
+                '-Dforge.logging.console.level=debug',
+                '--add-modules=ALL-SYSTEM',
+                '--add-opens=java.base/java.util.jar=ALL-UNNAMED',
+                '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED',
+                '--add-exports=java.base/sun.security.util=ALL-UNNAMED',
+                '--add-exports=jdk.naming.dns/com.sun.jndi.dns=java.naming'
+        ]
+    }
+}
