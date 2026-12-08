@@ -6,7 +6,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.screen.GameMenuScreen;
+import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
@@ -15,6 +15,8 @@ import java.util.List;
 
 @Environment(EnvType.CLIENT)
 public class WaitingScreen extends Screen {
+
+    private String pendingChatText;
 
     public WaitingScreen() {
         super(Text.translatable("waitingscreen.waiting"));
@@ -139,10 +141,29 @@ public class WaitingScreen extends Screen {
     }
 
     @Override
+    public void tick() {
+        if (this.pendingChatText != null && this.client != null) {
+            String text = this.pendingChatText;
+            this.pendingChatText = null;
+            this.client.setScreen(new ChatScreen(text));
+        }
+    }
+
+    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (keyCode == 256 && ClientPacketHandlers.isAllowEscMenu()) {
             MinecraftClient.getInstance().setScreen(new WaitingGameMenuScreen());
             return true;
+        }
+        if (this.client != null && ClientPacketHandlers.isChatAllowed()) {
+            if (this.client.options.chatKey.matchesKey(keyCode, scanCode)) {
+                this.pendingChatText = "";
+                return true;
+            }
+            if (this.client.options.commandKey.matchesKey(keyCode, scanCode)) {
+                this.pendingChatText = "/";
+                return true;
+            }
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }

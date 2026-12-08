@@ -1,22 +1,25 @@
 package com.me.master.waitingscreen;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
 import com.me.master.waitingscreen.config.WaitingScreenConfig;
+import com.me.master.waitingscreen.mixin.ServerConfigEntryAccessor;
 import com.me.master.waitingscreen.network.NetworkHandler;
+import com.me.master.waitingscreen.network.payload.ImageDataPayload;
 import com.me.master.waitingscreen.server.ServerEventHandlers;
+import com.mojang.authlib.GameProfile;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import net.fabricmc.api.ModInitializer;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.WhitelistEntry;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.world.World;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,9 +68,11 @@ public class Waitingscreen implements ModInitializer {
     @Setter private volatile MinecraftServer currentServer = null;
     private int tickCounter = 0;
     private static final int UPDATE_INTERVAL = 20;
+    private static final double MAX_ANCHOR_DRIFT_SQ = 1.0;
 
-    private volatile Set<String> cachedWhitelistNames = Set.of();
-    private volatile long whitelistLastModified = -1L;
+    private volatile boolean recountRequested = false;
+    private final Map<UUID, Anchor> anchors = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> sentExempt = new ConcurrentHashMap<>();
 
     private volatile List<String> lastShownMissing = List.of();
     private volatile int lastMissingMore = 0;
@@ -85,6 +90,10 @@ public class Waitingscreen implements ModInitializer {
         this.serverImageCache.clear();
         this.lastShownMissing = List.of();
         this.lastMissingMore = 0;
+        this.anchors.clear();
+        this.sentExempt.clear();
+        this.recountRequested = false;
+        this.tickCounter = 0;
     }
 
     public void loadConfig() {
@@ -163,9 +172,9 @@ public class Waitingscreen implements ModInitializer {
 
     public void onPlayerJoin(ServerPlayerEntity player) {
         sendAllImagesToPlayer(player);
+        sendWaitingStateToPlayer(player);
 
         if (waitingActive) {
-            sendWaitingStateToPlayer(player);
             NetworkHandler.sendMissingNames(player, lastShownMissing, lastMissingMore);
             NetworkHandler.sendUiConfig(
                     player,
@@ -179,6 +188,7 @@ public class Waitingscreen implements ModInitializer {
     }
 
     public void onPlayerRespawn(ServerPlayerEntity player) {
+        anchors.remove(player.getUuid());
         if (!waitingActive) return;
 
         sendWaitingStateToPlayer(player);
@@ -192,17 +202,46 @@ public class Waitingscreen implements ModInitializer {
         );
     }
 
-    public void onPlayerLeave() {
-        if (waitingActive) updatePlayerCount();
+    public void onPlayerLeave(UUID id) {
+        anchors.remove(id);
+        sentExempt.remove(id);
+        recountRequested = true;
     }
 
     public void onServerTick(MinecraftServer server) {
         if (!waitingActive) return;
 
         tickCounter++;
-        if (tickCounter >= UPDATE_INTERVAL) {
-            updatePlayerCount();
+        if (recountRequested || tickCounter >= UPDATE_INTERVAL) {
+            recountRequested = false;
             tickCounter = 0;
+            updatePlayerCount();
+        }
+
+        if (waitingActive) enforceAnchors(server);
+    }
+
+    private void enforceAnchors(MinecraftServer server) {
+        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
+            UUID id = player.getUuid();
+            if (isExemptForClient(player)) {
+                anchors.remove(id);
+                continue;
+            }
+            if (player.hasVehicle()) player.stopRiding();
+
+            RegistryKey<World> world = player.getWorld().getRegistryKey();
+            Anchor anchor = anchors.get(id);
+            if (anchor == null || !anchor.world().equals(world)) {
+                anchors.put(id, new Anchor(world, player.getX(), player.getZ()));
+                continue;
+            }
+
+            double dx = player.getX() - anchor.x();
+            double dz = player.getZ() - anchor.z();
+            if (dx * dx + dz * dz > MAX_ANCHOR_DRIFT_SQ) {
+                player.networkHandler.requestTeleport(anchor.x(), player.getY(), anchor.z(), player.getYaw(), player.getPitch());
+            }
         }
     }
 
@@ -210,7 +249,7 @@ public class Waitingscreen implements ModInitializer {
         File dir = new File("config/waitingscreens/");
         if (!dir.exists() && !dir.mkdirs()) return;
 
-        File[] files = dir.listFiles((d, name) -> {
+        File[] files = dir.listFiles((parent, name) -> {
             String lower = name.toLowerCase();
             return lower.endsWith(".png") || lower.endsWith(".jpg") ||
                     lower.endsWith(".jpeg") || lower.endsWith(".webp") ||
@@ -227,6 +266,7 @@ public class Waitingscreen implements ModInitializer {
             return;
         }
 
+        Arrays.sort(files, Comparator.comparing(File::getName));
         for (File file : files) {
             try {
                 processImageFile(file);
@@ -252,7 +292,12 @@ public class Waitingscreen implements ModInitializer {
             if (!ImageIO.write(image, "PNG", baos)) throw new IOException("Failed to convert image to PNG");
             byte[] imageData = baos.toByteArray();
             if (imageData.length == 0) throw new IOException("Image converted to 0 bytes");
-            serverImageCache.put(baseName, imageData);
+            if (imageData.length > ImageDataPayload.MAX_IMAGE_BYTES) {
+                throw new IOException("Image is " + imageData.length + " bytes as PNG, max " + ImageDataPayload.MAX_IMAGE_BYTES);
+            }
+            if (serverImageCache.putIfAbsent(baseName, imageData) != null) {
+                log.warn("Duplicate screen name '{}', ignoring {}", baseName, name);
+            }
         }
     }
 
@@ -273,20 +318,12 @@ public class Waitingscreen implements ModInitializer {
     }
 
     public void startWaiting(int required) {
-        refreshWhitelistCache();
-
-        if (whitelistMode) {
-            int expected = cachedWhitelistNames.size();
-            if (expected > 0) requiredPlayers = expected;
-            else requiredPlayers = required > 0 ? required : 4;
-        } else {
-            requiredPlayers = required > 0 ? required : 4;
-        }
-
+        requiredPlayers = Math.max(0, required);
         saveConfig();
 
         waitingActive = true;
         currentPlayers = 0;
+        anchors.clear();
 
         updatePlayerCount();
         broadcastWaitingState();
@@ -298,6 +335,7 @@ public class Waitingscreen implements ModInitializer {
         currentPlayers = 0;
         lastShownMissing = List.of();
         lastMissingMore = 0;
+        anchors.clear();
 
         broadcastWaitingState();
 
@@ -318,6 +356,18 @@ public class Waitingscreen implements ModInitializer {
     public void reloadScreens() {
         loadServerImages();
         broadcastAllImages();
+        ensureCurrentScreenAvailable();
+    }
+
+    public void ensureCurrentScreenAvailable() {
+        if (serverImageCache.isEmpty() || serverImageCache.containsKey(currentScreen)) return;
+        String fallback = serverImageCache.containsKey("default")
+                ? "default"
+                : serverImageCache.keySet().stream().sorted().findFirst().orElseThrow();
+        log.warn("Screen '{}' not found, switching to '{}'", currentScreen, fallback);
+        currentScreen = fallback;
+        saveConfig();
+        broadcastScreenChange();
     }
 
     public String[] getAvailableScreens() {
@@ -348,6 +398,7 @@ public class Waitingscreen implements ModInitializer {
     public void setBlockChat(boolean block) {
         this.blockChat = block;
         saveConfig();
+        broadcastWaitingState();
     }
 
     public void setProtectPlayers(boolean protect) {
@@ -471,37 +522,16 @@ public class Waitingscreen implements ModInitializer {
         return Set.copyOf(exemptPlayers);
     }
 
-    private void refreshWhitelistCache() {
-        File f = new File("whitelist.json");
-        if (!f.exists()) {
-            cachedWhitelistNames = Set.of();
-            whitelistLastModified = -1L;
-            return;
+    private Map<UUID, String> expectedWhitelistPlayers(MinecraftServer server) {
+        Map<UUID, String> expected = new HashMap<>();
+        for (WhitelistEntry entry : server.getPlayerManager().getWhitelist().values()) {
+            if (!(((ServerConfigEntryAccessor) entry).waitingscreen$getKey() instanceof GameProfile profile)) continue;
+            UUID id = profile.getId();
+            if (id == null || isPlayerExempt(id) || server.getPermissionLevel(profile) >= 2) continue;
+            String name = profile.getName();
+            expected.put(id, name == null || name.isBlank() ? id.toString() : name);
         }
-
-        long lm = f.lastModified();
-        if (lm == whitelistLastModified) return;
-
-        Set<String> out = new HashSet<>();
-        try (FileReader r = new FileReader(f)) {
-            JsonElement el = JsonParser.parseReader(r);
-            if (el.isJsonArray()) {
-                for (JsonElement e : el.getAsJsonArray()) {
-                    if (!e.isJsonObject()) continue;
-                    if (e.getAsJsonObject().has("name")) {
-                        String n = e.getAsJsonObject().get("name").getAsString();
-                        if (n != null && !n.isBlank()) out.add(n);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            log.error("Failed to read whitelist.json", e);
-        } catch (IllegalStateException e) {
-            log.error("Invalid JSON format in whitelist.json", e);
-        }
-
-        cachedWhitelistNames = Set.copyOf(out);
-        whitelistLastModified = lm;
+        return expected;
     }
 
     private void updatePlayerCount() {
@@ -510,75 +540,63 @@ public class Waitingscreen implements ModInitializer {
         MinecraftServer server = getServerOrWarn("update player count");
         if (server == null) return;
 
-        if (whitelistMode) {
-            refreshWhitelistCache();
+        Map<UUID, String> expected = whitelistMode ? expectedWhitelistPlayers(server) : Map.of();
+        boolean useWhitelist = !expected.isEmpty();
+        boolean requiredChanged = false;
 
-            Set<String> whitelist = cachedWhitelistNames;
-            int expected = whitelist.size();
-            boolean requiredChanged = false;
-
-            if (expected > 0 && expected != requiredPlayers) {
-                requiredPlayers = expected;
-                requiredChanged = true;
-            }
-
-            int count = 0;
-            Set<String> onlineWhitelisted = new HashSet<>();
-
-            for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
-                if (p.hasPermissionLevel(2)) continue;
-                if (isPlayerExempt(p.getUuid())) continue;
-
-                String name = p.getGameProfile().getName();
-                if (whitelist.contains(name)) {
-                    onlineWhitelisted.add(name);
-                    count++;
-                }
-            }
-
-            List<String> missing = new ArrayList<>();
-            for (String n : whitelist) if (!onlineWhitelisted.contains(n)) missing.add(n);
-            missing.sort(String.CASE_INSENSITIVE_ORDER);
-
-            List<String> shown;
-            int more;
-
-            if (!missing.isEmpty() && missing.size() <= showNamesWhenMissingAtMost && maxNamesToShow > 0) {
-                int s = Math.min(maxNamesToShow, missing.size());
-                shown = List.copyOf(missing.subList(0, s));
-                more = missing.size() - s;
-            } else {
-                shown = List.of();
-                more = 0;
-            }
-
-            if (!shown.equals(lastShownMissing) || more != lastMissingMore) {
-                lastShownMissing = shown;
-                lastMissingMore = more;
-                NetworkHandler.broadcastMissingNames(server, shown, more);
-            }
-
-            if (count != currentPlayers || requiredChanged) {
-                currentPlayers = count;
-                broadcastWaitingState();
-            }
-
-            stopWaitingIfFull();
-
-            return;
+        if (useWhitelist && requiredPlayers > 0 && expected.size() != requiredPlayers) {
+            requiredPlayers = expected.size();
+            requiredChanged = true;
         }
 
         int count = 0;
+        Set<UUID> present = new HashSet<>();
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
-            if (!p.hasPermissionLevel(2) && !isPlayerExempt(p.getUuid())) count++;
+            if (isExemptForClient(p)) continue;
+            if (useWhitelist && !expected.containsKey(p.getUuid())) continue;
+            present.add(p.getUuid());
+            count++;
         }
 
-        if (count != currentPlayers) {
+        List<String> missing = new ArrayList<>();
+        for (Map.Entry<UUID, String> e : expected.entrySet()) {
+            if (!present.contains(e.getKey())) missing.add(e.getValue());
+        }
+        missing.sort(String.CASE_INSENSITIVE_ORDER);
+
+        List<String> shown;
+        int more;
+        if (!missing.isEmpty() && missing.size() <= showNamesWhenMissingAtMost && maxNamesToShow > 0) {
+            int s = Math.min(maxNamesToShow, missing.size());
+            shown = List.copyOf(missing.subList(0, s));
+            more = missing.size() - s;
+        } else {
+            shown = List.of();
+            more = 0;
+        }
+
+        if (!shown.equals(lastShownMissing) || more != lastMissingMore) {
+            lastShownMissing = shown;
+            lastMissingMore = more;
+            NetworkHandler.broadcastMissingNames(server, shown, more);
+        }
+
+        if (count != currentPlayers || requiredChanged) {
             currentPlayers = count;
             broadcastWaitingState();
+        } else {
+            resendChangedExemptStates(server);
         }
 
         stopWaitingIfFull();
+    }
+
+    private void resendChangedExemptStates(MinecraftServer server) {
+        for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+            if (!Boolean.valueOf(isExemptForClient(p)).equals(sentExempt.get(p.getUuid()))) {
+                sendWaitingStateToPlayer(p);
+            }
+        }
     }
 
     private void stopWaitingIfFull() {
@@ -604,15 +622,9 @@ public class Waitingscreen implements ModInitializer {
         MinecraftServer server = getServerOrWarn("broadcast waiting state");
         if (server == null) return;
 
-        NetworkHandler.broadcastWaitingState(
-                server,
-                waitingActive,
-                currentPlayers,
-                requiredPlayers,
-                currentScreen,
-                allowEscMenu,
-                p -> p.hasPermissionLevel(2) || isPlayerExempt(p.getUuid())
-        );
+        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
+            sendWaitingStateToPlayer(player);
+        }
     }
 
     private void broadcastScreenChange() {
@@ -623,7 +635,8 @@ public class Waitingscreen implements ModInitializer {
     }
 
     public void sendWaitingStateToPlayer(ServerPlayerEntity player) {
-        boolean isExemptForClient = player.hasPermissionLevel(2) || isPlayerExempt(player.getUuid());
+        boolean exempt = isExemptForClient(player);
+        sentExempt.put(player.getUuid(), exempt);
 
         NetworkHandler.sendWaitingState(
                 player,
@@ -632,7 +645,15 @@ public class Waitingscreen implements ModInitializer {
                 requiredPlayers,
                 currentScreen,
                 allowEscMenu,
-                isExemptForClient
+                exempt,
+                blockChat
         );
+    }
+
+    private boolean isExemptForClient(ServerPlayerEntity player) {
+        return player.hasPermissionLevel(2) || isPlayerExempt(player.getUuid());
+    }
+
+    private record Anchor(RegistryKey<World> world, double x, double z) {
     }
 }

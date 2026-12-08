@@ -1,6 +1,7 @@
 package com.me.master.waitingscreen.network.payload;
 
 import com.me.master.waitingscreen.Waitingscreen;
+import io.netty.handler.codec.DecoderException;
 import net.minecraft.network.RegistryByteBuf;
 import net.minecraft.network.codec.PacketCodec;
 import net.minecraft.network.codec.PacketCodecs;
@@ -10,6 +11,7 @@ import net.minecraft.util.Identifier;
 public record ImageDataPayload(String screenName, int totalLength, int chunkIndex, int chunkCount, byte[] data) implements CustomPayload {
 
     public static final int CHUNK_SIZE = 512 * 1024;
+    public static final int MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 
     public static final CustomPayload.Id<ImageDataPayload> ID =
         new CustomPayload.Id<>(Identifier.of(Waitingscreen.MOD_ID, "image_data"));
@@ -22,6 +24,9 @@ public record ImageDataPayload(String screenName, int totalLength, int chunkInde
             int index = buf.readVarInt();
             int count = buf.readVarInt();
             int length = buf.readVarInt();
+            if (length < 0 || length > CHUNK_SIZE) {
+                throw new DecoderException("Invalid image chunk length: " + length);
+            }
             byte[] chunk = new byte[length];
             buf.readBytes(chunk);
             return new ImageDataPayload(name, total, index, count, chunk);

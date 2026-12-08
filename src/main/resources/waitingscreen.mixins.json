@@ -4,19 +4,11 @@
   "package": "com.me.master.waitingscreen.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "PlayerEntityMixin",
-    "ServerPlayerEntityMixin",
-    "ServerPlayNetworkHandlerMixin",
-    "ChatMessageMixin",
-    "LivingEntityMixin",
     "HungerManagerMixin",
+    "ServerConfigEntryAccessor",
+    "ServerPlayerEntityMixin",
     "ServerPlayerInteractionManagerMixin",
-    "PlayerInteractItemMixin",
-    "PlayerInteractEntityMixin",
-    "UpdateSelectedSlotMixin",
-    "PlayerActionMixin",
-    "PacketValidationMixin",
-    "ExceptionHandlerMixin"
+    "ServerPlayNetworkHandlerMixin"
   ],
   "client": [
     "client.KeyboardMixin",

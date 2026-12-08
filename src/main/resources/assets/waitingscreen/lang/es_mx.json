@@ -3,5 +3,7 @@
   "waitingscreen.loading": "Cargando: %s",
   "waitingscreen.waiting": "Esperando jugadores...",
   "waitingscreen.missing": "Faltan: %s",
-  "waitingscreen.missing_more": "Faltan: %s +%d"
+  "waitingscreen.missing_more": "Faltan: %s +%d",
+  "waitingscreen.chat_blocked": "El chat está desactivado durante la pantalla de espera",
+  "waitingscreen.commands_blocked": "Los comandos están desactivados durante la pantalla de espera"
 }

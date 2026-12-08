@@ -7,20 +7,26 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.screen.GameMenuScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.StatsScreen;
 import net.minecraft.client.gui.screen.advancement.AdvancementsScreen;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.multiplayer.SocialInteractionsScreen;
 import net.minecraft.client.gui.screen.option.*;
 import net.minecraft.client.gui.screen.pack.PackScreen;
 import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.texture.NativeImageBackedTexture;
+import net.minecraft.client.texture.TextureManager;
 import net.minecraft.util.Identifier;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.BitSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,6 +62,7 @@ public class ClientPacketHandlers {
     private static volatile String currentScreen = "default";
     private static volatile boolean allowEscMenu = true;
     private static volatile boolean exempt = false;
+    private static volatile boolean blockChat = false;
 
     private static volatile String waitingText = "Esperando jugadores...";
     private static volatile int waitingTextColor = 0xFFFFFFFF;
@@ -88,9 +95,6 @@ public class ClientPacketHandlers {
         ClientPlayNetworking.registerGlobalReceiver(ScreenChangePayload.ID,
                 (payload, context) -> context.client().execute(() -> currentScreen = payload.screenName()));
 
-        ClientPlayNetworking.registerGlobalReceiver(VideoScreenPayload.ID,
-                (payload, context) -> log.warn("Video not implemented: {}", payload.videoUrl()));
-
         ClientPlayNetworking.registerGlobalReceiver(MissingNamesPayload.ID,
                 (payload, context) -> context.client().execute(() -> {
                     missingNames = List.copyOf(payload.names());
@@ -101,9 +105,15 @@ public class ClientPacketHandlers {
                 (payload, context) -> context.client().execute(() -> applyUiConfig(payload)));
     }
 
+    public static void deactivate() {
+        waitingActive = false;
+    }
+
     public static void reset() {
         waitingActive = false;
         exempt = false;
+        blockChat = false;
+        allowEscMenu = true;
         currentPlayers = 0;
         requiredPlayers = 4;
         currentScreen = "default";
@@ -112,11 +122,20 @@ public class ClientPacketHandlers {
         pendingImages.clear();
     }
 
+    public static boolean isPermittedScreen(Screen screen) {
+        return isAllowedScreen(screen) || (screen instanceof ChatScreen && isChatAllowed());
+    }
+
+    public static boolean isChatAllowed() {
+        return !blockChat;
+    }
+
     public static boolean isAllowedScreen(Screen screen) {
         if (screen == null) return false;
         if (screen instanceof GameMenuScreen) return true;
         if (screen instanceof GameOptionsScreen) return true;
         if (ALLOWED_SCREENS.contains(screen.getClass())) return true;
+        if (screen instanceof HandledScreen<?> || screen instanceof ChatScreen) return false;
         String name = screen.getClass().getName();
         return name.contains("Option")
                 || name.contains("Setting")
@@ -142,9 +161,8 @@ public class ClientPacketHandlers {
     public static void cleanupTextures() {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null) return;
-        loadedTextures.forEach((name, id) -> {
-            try { mc.getTextureManager().destroyTexture(id); } catch (Exception ignored) {}
-        });
+        TextureManager textureManager = mc.getTextureManager();
+        loadedTextures.values().forEach(textureManager::destroyTexture);
         loadedTextures.clear();
     }
 
@@ -155,6 +173,7 @@ public class ClientPacketHandlers {
         currentScreen = payload.screenName();
         allowEscMenu = payload.allowEsc();
         exempt = payload.exempt();
+        blockChat = payload.blockChat();
     }
 
     private static void applyUiConfig(UiConfigPayload payload) {
@@ -175,40 +194,58 @@ public class ClientPacketHandlers {
 
     private static void receiveImageChunk(ImageDataPayload payload) {
         String screenName = payload.screenName();
-        ImageAssembly assembly = pendingImages.computeIfAbsent(screenName,
-                k -> new ImageAssembly(payload.totalLength(), payload.chunkCount()));
-
-        byte[] chunk = payload.data();
-        int offset = payload.chunkIndex() * ImageDataPayload.CHUNK_SIZE;
-        if (offset < 0 || offset + chunk.length > assembly.buffer.length) {
+        int total = payload.totalLength();
+        int count = payload.chunkCount();
+        int index = payload.chunkIndex();
+        int expectedCount = (int) ((total + (long) ImageDataPayload.CHUNK_SIZE - 1) / ImageDataPayload.CHUNK_SIZE);
+        if (total <= 0 || total > ImageDataPayload.MAX_IMAGE_BYTES || count != expectedCount || index < 0 || index >= count) {
             pendingImages.remove(screenName);
-            log.error("Invalid image chunk for {}: out of bounds", screenName);
+            log.error("Invalid image chunk header for {}: total={} index={} count={}", screenName, total, index, count);
             return;
         }
 
-        System.arraycopy(chunk, 0, assembly.buffer, offset, chunk.length);
-        assembly.received++;
+        ImageAssembly assembly = pendingImages.get(screenName);
+        if (index == 0 || assembly == null || assembly.buffer.length != total || assembly.chunkCount != count) {
+            assembly = new ImageAssembly(total, count);
+            pendingImages.put(screenName, assembly);
+        }
 
-        if (assembly.received >= assembly.chunkCount) {
+        byte[] chunk = payload.data();
+        int offset = index * ImageDataPayload.CHUNK_SIZE;
+        if (chunk.length != Math.min(ImageDataPayload.CHUNK_SIZE, total - offset)) {
+            pendingImages.remove(screenName);
+            log.error("Invalid image chunk length for {}: index={} length={}", screenName, index, chunk.length);
+            return;
+        }
+        if (assembly.received.get(index)) return;
+
+        System.arraycopy(chunk, 0, assembly.buffer, offset, chunk.length);
+        assembly.received.set(index);
+
+        if (assembly.received.cardinality() == assembly.chunkCount) {
             pendingImages.remove(screenName);
             uploadTexture(screenName, assembly.buffer);
         }
     }
 
-    private static void uploadTexture(String screenName, byte[] imageData) {
-        try (ByteArrayInputStream bais = new ByteArrayInputStream(imageData)) {
-            NativeImage image = NativeImage.read(bais);
-            Identifier location = Identifier.of(Waitingscreen.MOD_ID, "screen_" + screenName.toLowerCase());
+    private static Identifier textureId(String screenName) {
+        return Identifier.of(Waitingscreen.MOD_ID,
+                "screen/" + HexFormat.of().formatHex(screenName.getBytes(StandardCharsets.UTF_8)));
+    }
 
-            MinecraftClient.getInstance().execute(() -> {
-                Identifier old = loadedTextures.put(screenName, location);
-                if (old != null) MinecraftClient.getInstance().getTextureManager().destroyTexture(old);
-                MinecraftClient.getInstance().getTextureManager()
-                        .registerTexture(location, new NativeImageBackedTexture(image));
-            });
+    private static void uploadTexture(String screenName, byte[] imageData) {
+        Identifier location = textureId(screenName);
+        NativeImage image;
+        try (ByteArrayInputStream in = new ByteArrayInputStream(imageData)) {
+            image = NativeImage.read(in);
         } catch (IOException e) {
             log.error("Failed to load image: {}", screenName, e);
+            return;
         }
+
+        TextureManager textureManager = MinecraftClient.getInstance().getTextureManager();
+        if (loadedTextures.put(screenName, location) != null) textureManager.destroyTexture(location);
+        textureManager.registerTexture(location, new NativeImageBackedTexture(image));
     }
 
     public static Identifier getTexture(String screenName)  { return loadedTextures.get(screenName); }
@@ -237,11 +274,12 @@ public class ClientPacketHandlers {
     private static final class ImageAssembly {
         final byte[] buffer;
         final int chunkCount;
-        int received;
+        final BitSet received;
 
         ImageAssembly(int totalLength, int chunkCount) {
             this.buffer = new byte[totalLength];
             this.chunkCount = chunkCount;
+            this.received = new BitSet(chunkCount);
         }
     }
 }

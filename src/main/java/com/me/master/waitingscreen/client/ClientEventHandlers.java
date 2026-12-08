@@ -19,9 +19,12 @@ public class ClientEventHandlers {
         ClientTickEvents.END_CLIENT_TICK.register(ClientEventHandlers::onClientTick);
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-            ClientPacketHandlers.cleanupTextures();
-            ClientPacketHandlers.reset();
-            wasInWaiting = false;
+            ClientPacketHandlers.deactivate();
+            client.execute(() -> {
+                ClientPacketHandlers.cleanupTextures();
+                ClientPacketHandlers.reset();
+                wasInWaiting = false;
+            });
         });
     }
 
@@ -36,7 +39,7 @@ public class ClientEventHandlers {
 
             if (mc.currentScreen == null) {
                 mc.setScreen(new WaitingScreen());
-            } else if (!(mc.currentScreen instanceof WaitingScreen) && !ClientPacketHandlers.isAllowedScreen(mc.currentScreen)) {
+            } else if (!(mc.currentScreen instanceof WaitingScreen) && !ClientPacketHandlers.isPermittedScreen(mc.currentScreen)) {
                 mc.setScreen(new WaitingScreen());
             }
         } else {

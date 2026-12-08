@@ -73,7 +73,18 @@ public final class WaitingScreenConfig {
             );
         } catch (IOException | RuntimeException exception) {
             log.error("Could not load {}. Using default settings.", CONFIG_FILE, exception);
+            backupBrokenConfig();
             return defaults;
+        }
+    }
+
+    private static void backupBrokenConfig() {
+        Path backup = CONFIG_FILE.resolveSibling(CONFIG_FILE.getFileName() + ".broken");
+        try {
+            Files.copy(CONFIG_FILE, backup, StandardCopyOption.REPLACE_EXISTING);
+            log.warn("Copied unreadable {} to {}", CONFIG_FILE, backup);
+        } catch (IOException exception) {
+            log.error("Could not back up unreadable {}", CONFIG_FILE, exception);
         }
     }
 

@@ -9,7 +9,6 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 
 public class NetworkHandler {
 
@@ -17,29 +16,15 @@ public class NetworkHandler {
         PayloadTypeRegistry.playS2C().register(WaitingStatePayload.ID, WaitingStatePayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ImageDataPayload.ID, ImageDataPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ScreenChangePayload.ID, ScreenChangePayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(VideoScreenPayload.ID, VideoScreenPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MissingNamesPayload.ID, MissingNamesPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(UiConfigPayload.ID, UiConfigPayload.CODEC);
     }
 
     public static void sendWaitingState(ServerPlayerEntity player,
                                         boolean waiting, int current, int required,
-                                        String screenName, boolean allowEsc, boolean exempt) {
-        ServerPlayNetworking.send(player, new WaitingStatePayload(waiting, current, required, screenName, allowEsc, exempt));
-    }
-
-
-    public static void broadcastWaitingState(MinecraftServer server,
-                                             boolean waiting, int current, int required,
-                                             String screenName, boolean allowEsc,
-                                             java.util.function.Function<ServerPlayerEntity, Boolean> exemptResolver) {
-
-        Objects.requireNonNull(exemptResolver, "exemptResolver");
-
-        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-            boolean exempt = Boolean.TRUE.equals(exemptResolver.apply(player));
-            ServerPlayNetworking.send(player, new WaitingStatePayload(waiting, current, required, screenName, allowEsc, exempt));
-        }
+                                        String screenName, boolean allowEsc, boolean exempt, boolean blockChat) {
+        ServerPlayNetworking.send(player,
+                new WaitingStatePayload(waiting, current, required, screenName, allowEsc, exempt, blockChat));
     }
 
 

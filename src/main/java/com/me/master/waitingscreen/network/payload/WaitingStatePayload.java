@@ -12,7 +12,8 @@ public record WaitingStatePayload(
         int required,
         String screenName,
         boolean allowEsc,
-        boolean exempt
+        boolean exempt,
+        boolean blockChat
 ) implements CustomPayload {
 
     public static final Id<WaitingStatePayload> ID =
@@ -28,6 +29,7 @@ public record WaitingStatePayload(
                 buf.readVarInt(),
                 buf.readString(),
                 buf.readBoolean(),
+                buf.readBoolean(),
                 buf.readBoolean()
         );
     }
@@ -39,6 +41,7 @@ public record WaitingStatePayload(
         buf.writeString(screenName);
         buf.writeBoolean(allowEsc);
         buf.writeBoolean(exempt);
+        buf.writeBoolean(blockChat);
     }
 
     @Override

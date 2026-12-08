@@ -6,15 +6,24 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
+import com.mojang.authlib.GameProfile;
 import lombok.experimental.UtilityClass;
-import net.minecraft.command.argument.EntityArgumentType;
+import net.minecraft.command.CommandSource;
+import net.minecraft.command.argument.GameProfileArgumentType;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
-import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
+
+import java.util.Collection;
+import java.util.UUID;
 
 @UtilityClass
 public class WaitingScreenCommands {
+
+    private static final DynamicCommandExceptionType INVALID_COLOR =
+            new DynamicCommandExceptionType(raw -> Text.literal("Invalid color: " + raw + " (use #RRGGBB, #AARRGGBB or 0x...)"));
 
     public static void register(CommandDispatcher<ServerCommandSource> dispatcher) {
         dispatcher.register(CommandManager.literal("waitingscreen")
@@ -175,7 +184,7 @@ public class WaitingScreenCommands {
                                             Waitingscreen.getInstance().setPlayerCountColors(current, required);
                                             c.getSource().sendFeedback(() -> Text.literal("§aPlayer count colors updated"), true);
                                             return 1;
-                                        })))) // <- AQUÍ era el paréntesis extra
+                                        }))))
 
                 .then(CommandManager.literal("allowesc")
                         .then(CommandManager.argument("enabled", BoolArgumentType.bool())
@@ -225,7 +234,7 @@ public class WaitingScreenCommands {
 
                 .then(CommandManager.literal("setscreen")
                         .then(CommandManager.argument("screen", StringArgumentType.string())
-                                .suggests((c, b) -> net.minecraft.command.CommandSource.suggestMatching(
+                                .suggests((c, b) -> CommandSource.suggestMatching(
                                         Waitingscreen.getInstance().getAvailableScreens(), b))
                                 .executes(c -> {
                                     String name = StringArgumentType.getString(c, "screen");
@@ -256,26 +265,34 @@ public class WaitingScreenCommands {
 
                 .then(CommandManager.literal("exempt")
                         .then(CommandManager.literal("add")
-                                .then(CommandManager.argument("player", EntityArgumentType.player())
+                                .then(CommandManager.argument("player", GameProfileArgumentType.gameProfile())
                                         .executes(c -> {
-                                            ServerPlayerEntity p = EntityArgumentType.getPlayer(c, "player");
-                                            Waitingscreen.getInstance().addExemptPlayer(p.getUuid());
-                                            c.getSource().sendFeedback(() -> Text.literal("§aAdded " + p.getName().getString()), true);
-                                            return 1;
+                                            Collection<GameProfile> profiles = GameProfileArgumentType.getProfileArgument(c, "player");
+                                            for (GameProfile profile : profiles) {
+                                                Waitingscreen.getInstance().addExemptPlayer(profile.getId());
+                                                c.getSource().sendFeedback(() -> Text.literal("§aAdded " + profile.getName()), true);
+                                            }
+                                            return profiles.size();
                                         })))
                         .then(CommandManager.literal("remove")
-                                .then(CommandManager.argument("player", EntityArgumentType.player())
+                                .then(CommandManager.argument("player", StringArgumentType.word())
+                                        .suggests((c, b) -> CommandSource.suggestMatching(exemptSuggestions(c.getSource()), b))
                                         .executes(c -> {
-                                            ServerPlayerEntity p = EntityArgumentType.getPlayer(c, "player");
-                                            Waitingscreen.getInstance().removeExemptPlayer(p.getUuid());
-                                            c.getSource().sendFeedback(() -> Text.literal("§aRemoved " + p.getName().getString()), true);
+                                            String raw = StringArgumentType.getString(c, "player");
+                                            UUID id = resolveExempt(c.getSource(), raw);
+                                            if (id == null) {
+                                                c.getSource().sendError(Text.literal("§cNot an exempt player: " + raw));
+                                                return 0;
+                                            }
+                                            Waitingscreen.getInstance().removeExemptPlayer(id);
+                                            c.getSource().sendFeedback(() -> Text.literal("§aRemoved " + raw), true);
                                             return 1;
                                         })))
                         .then(CommandManager.literal("list")
                                 .executes(c -> {
                                     c.getSource().sendFeedback(() -> Text.literal("§eExempt players:"), false);
                                     Waitingscreen.getInstance().getExemptPlayers().forEach(id ->
-                                            c.getSource().sendFeedback(() -> Text.literal("§7" + id), false));
+                                            c.getSource().sendFeedback(() -> Text.literal("§7" + displayName(c.getSource(), id) + " (" + id + ")"), false));
                                     return 1;
                                 }))
                         .then(CommandManager.literal("clear")
@@ -316,28 +333,50 @@ public class WaitingScreenCommands {
         );
     }
 
-    private static int parseColor(String raw) {
+    private static int parseColor(String raw) throws CommandSyntaxException {
         String s = raw.trim();
         boolean hex = false;
 
         if (s.startsWith("#")) { s = s.substring(1); hex = true; }
         if (s.startsWith("0x") || s.startsWith("0X")) { s = s.substring(2); hex = true; }
 
-
-        if (hex) {
-            int v = (int) Long.parseLong(s, 16);
-
-
-            if (s.length() <= 6 || (v & 0xFF000000) == 0) {
-                v |= 0xFF000000;
+        try {
+            if (hex) {
+                if (s.isEmpty() || s.length() > 8) throw INVALID_COLOR.create(raw);
+                int v = (int) Long.parseLong(s, 16);
+                if (s.length() <= 6 || (v & 0xFF000000) == 0) {
+                    v |= 0xFF000000;
+                }
+                return v;
             }
+
+            long parsed = Long.parseLong(s, 10);
+            if (parsed < Integer.MIN_VALUE || parsed > 0xFFFFFFFFL) throw INVALID_COLOR.create(raw);
+            int v = (int) parsed;
+            if ((v & 0xFF000000) == 0) v |= 0xFF000000;
             return v;
+        } catch (NumberFormatException exception) {
+            throw INVALID_COLOR.create(raw);
         }
+    }
 
+    private static String displayName(ServerCommandSource source, UUID id) {
+        return source.getServer().getUserCache() == null
+                ? id.toString()
+                : source.getServer().getUserCache().getByUuid(id).map(GameProfile::getName).orElse(id.toString());
+    }
 
-        int v = (int) Long.parseLong(s, 10);
-        if ((v & 0xFF000000) == 0) v |= 0xFF000000;
-        return v;
+    private static String[] exemptSuggestions(ServerCommandSource source) {
+        return Waitingscreen.getInstance().getExemptPlayers().stream()
+                .map(id -> displayName(source, id))
+                .toArray(String[]::new);
+    }
+
+    private static UUID resolveExempt(ServerCommandSource source, String raw) {
+        for (UUID id : Waitingscreen.getInstance().getExemptPlayers()) {
+            if (id.toString().equalsIgnoreCase(raw) || displayName(source, id).equalsIgnoreCase(raw)) return id;
+        }
+        return null;
     }
 
 }

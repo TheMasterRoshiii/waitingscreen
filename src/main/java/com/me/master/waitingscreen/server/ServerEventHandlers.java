@@ -19,6 +19,7 @@ public class ServerEventHandlers {
             mod.setCurrentServer(server);
             mod.loadConfig();
             mod.loadServerImages();
+            mod.ensureCurrentScreenAvailable();
         });
 
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
@@ -31,7 +32,7 @@ public class ServerEventHandlers {
                 Waitingscreen.getInstance().onPlayerJoin(handler.player));
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-                Waitingscreen.getInstance().onPlayerLeave());
+                Waitingscreen.getInstance().onPlayerLeave(handler.player.getUuid()));
 
         ServerTickEvents.END_SERVER_TICK.register(server ->
                 Waitingscreen.getInstance().onServerTick(server));
