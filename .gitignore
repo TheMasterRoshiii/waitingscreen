@@ -1,0 +1,14 @@
+.gradle/
+build/
+out/
+run/
+run1/
+run-data/
+.idea/
+*.iml
+*.ipr
+*.iws
+*.class
+*.log
+*.jar
+!gradle/wrapper/gradle-wrapper.jar

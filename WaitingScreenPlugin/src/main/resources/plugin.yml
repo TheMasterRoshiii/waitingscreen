@@ -1,0 +1,5 @@
+name: WaitingScreenPlugin
+version: '1.0-SNAPSHOT'
+main: com.me.master.waitingScreenPlugin.WaitingScreenPlugin
+api-version: '1.21'
+authors: [ Master ]
